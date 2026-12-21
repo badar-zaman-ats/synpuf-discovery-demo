@@ -1,0 +1,12 @@
+{
+  "name": "synpuf-discover-demo",
+  "version": "1.0.0",
+  "description": "ASCEND Discover demo on CMS DE-SynPUF Medicare claims (1 GB extract)",
+  "private": true,
+  "scripts": {
+    "setup": "npm ci --prefix app",
+    "start": "node app/server.js",
+    "rebuild-data": "node app/build/all.js"
+  },
+  "engines": { "node": ">=20" }
+}

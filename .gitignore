@@ -1,0 +1,6 @@
+.env
+node_modules/
+*.log
+# Shipped separately as synpuf-discover-package.zip (see README, "Place the package")
+app/data/
+discover_output/

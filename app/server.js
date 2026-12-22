@@ -159,6 +159,39 @@ const glossary = readJson(path.join(DATA, "glossary.json"), null);
 // classes' tables. The ontology's own object property lists every domain against every range, so
 // pairing those would show links the data does not have. Built after start-up (needs SCHEMA and joins).
 let VOCAB = glossary;
+let VOCAB_SOURCE = glossary ? "glossary.json" : null;
+// Discover's semantic layer (semantics/semantics.json, written when a run's semantics step ran with a model):
+// a description for each table and column, a name and a sentence for each link, and business terms. Each item
+// carries its confidence and whether it passed Discover's check against the data; a guess that failed its check
+// stays in, marked, with its confidence capped by Discover. Links the model did not describe are left out.
+function semanticsVocabulary() {
+  const sem = readJson(D("semantics", "semantics.json"), null);
+  if (!sem || !sem.tables || !Object.keys(sem.tables).length) return null;
+  const used = new Map(), nameOf = new Map();
+  for (const [table, t] of Object.entries(sem.tables)) {
+    const base = (t.entity || "").trim() || stripPrefix(table);
+    nameOf.set(table, used.has(base) ? `${base} (${stripPrefix(table)})` : base); used.set(base, table);
+  }
+  const mark = (o) => ({ confidence: o.confidence ?? null, status: o.status || null });
+  const terms = Object.entries(sem.tables).map(([table, t]) => {
+    const live = (SCHEMA || []).find((x) => x.name === stripPrefix(table));
+    const relates = ((sem.relations || {}).links || []).filter((l) => l.child_table === table && l.name && sem.tables[l.parent_table]).map((l) => ({
+      via: l.name, to: [nameOf.get(l.parent_table)], meaning: l.meaning || "", parent_role: l.parent_role || "", child_role: l.child_role || "", cardinality: l.cardinality || "", ...mark(l) }));
+    return { class: nameOf.get(table), term: nameOf.get(table), definition: t.description || "", grain: t.grain || "", category: "Entity", table: stripPrefix(table), rows: live ? live.rows : t.rows ?? null, documents: null,
+      fields: Object.entries(t.columns || {}).map(([col, c]) => ({ property: c.business_name || col, column: `${stripPrefix(table)}.${col}`, meaning: c.description || "", examples: [], role: c.role || "", ...mark(c) })),
+      relates, ...(t.confidence != null ? { confidence: t.confidence } : {}), status: relates.some((r) => r.status === "failed_check") ? "has_unchecked_links" : null };
+  });
+  const taken = new Set(terms.map((t) => t.term.toLowerCase()));
+  for (const m of sem.terms || []) {
+    if (!m.name) continue;
+    // A business term can share a name with a table's entity ("Patient"); the page keys concepts by name, so keep both.
+    const name = taken.has(m.name.toLowerCase()) ? `${m.name} (business term)` : m.name; taken.add(name.toLowerCase());
+    terms.push({ class: name, term: name, definition: m.definition || "", synonyms: m.synonyms || [], category: "Business term", table: null, rows: null, documents: null,
+      fields: (m.columns || []).map((ref) => ({ property: ref.split(".").pop(), column: stripPrefix(ref.split(".")[0]) + "." + ref.split(".").slice(1).join("."), meaning: "", examples: [] })),
+      relates: [], ...mark(m) });
+  }
+  return { built: "discover-semantics", terms };
+}
 function discoverVocabulary() {
   const ont = readJson(D("ontology.json"), null);
   if (!ont) return null;
@@ -513,7 +546,8 @@ const server = http.createServer(async (req, res) => {
 
 loadSchema().then(async () => {
   if (!joins) { joins = await buildJoins(); console.log(`joins: measured on the database (${joins.length}); the package has no joins.json`); }
-  if (!VOCAB) { VOCAB = discoverVocabulary(); if (VOCAB) console.log(`vocabulary: Discover's ontology (${VOCAB.terms.length} classes); the package has no glossary.json`); }
+  if (!VOCAB) { VOCAB = semanticsVocabulary(); if (VOCAB) VOCAB_SOURCE = "Discover's semantics (semantics/semantics.json)"; }
+  if (!VOCAB) { VOCAB = discoverVocabulary(); if (VOCAB) VOCAB_SOURCE = "Discover's ontology (ontology.json)"; }
   await checkAgent();
   setInterval(checkAgent, 60e3).unref();
   routes["/api/overview"]().catch((e) => console.error("overview:", e.message)); // warm the cache
@@ -522,5 +556,6 @@ loadSchema().then(async () => {
   console.log(`package: ${PACKAGE.root}${PACKAGE.runs.length > 1 ? ` · runs: ${PACKAGE.runs.join(", ")}` : ""}`);
   console.log(`run: ${DISCOVER_OUT} · built data: ${fs.existsSync(DATA) ? DATA : "none (Discover's own output)"}`);
   console.log(`database: ${DB_NAME}, ${SCHEMA.length} tables · Discover: ${processes.length} processes, ${rules.length} rules · graph (${GRAPH_BY === "built" ? "built" : "Discover's"}): ${graph.nodes.length} nodes`);
+  console.log(`vocabulary: ${VOCAB ? `${VOCAB.terms.length} terms from ${VOCAB_SOURCE}` : "none"}`);
   console.log(`Ask Discover: ${client ? (agentReady ? `Claude on Amazon Bedrock (${process.env.AWS_REGION})` : "configured, AWS sign-in needed (aws sso login --profile forge)") : "OFF"}`);
 })).catch((e) => { console.error("Database not reachable:", e.message); process.exit(1); });

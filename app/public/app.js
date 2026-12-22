@@ -684,13 +684,17 @@ async function openGraph(id) {
 // ======================================================================= glossary
 async function initGlossary() {
   const g = await get("/api/glossary"), terms = g.terms || [];
-  const cat = { Party: "blue", Financial: "green", Event: "red", Regulatory: "amber", Document: "blue" };
+  const cat = { Party: "blue", Financial: "green", Event: "red", Regulatory: "amber", Document: "blue", Entity: "blue", "Business term": "green" };
+  // Discover's own answers carry a confidence and whether they passed its data check: a failed one stays visible, marked.
+  const shaky = (x) => x && x.status === "failed_check";
+  const conf = (x) => (x && x.confidence != null ? `confidence ${Number(x.confidence).toFixed(2)}` : "");
+  const flag = (x) => [conf(x), shaky(x) ? "failed its check against the data" : ""].filter(Boolean).join(", ");
   const draw = () => {
     const f = $("#o-q").value.toLowerCase();
-    $("#terms").innerHTML = terms.filter((t) => !f || JSON.stringify(t).toLowerCase().includes(f)).map((t) => `<div class="term"><div class="th"><h3>${esc(t.term)}</h3><span class="pill ${cat[t.category] || ""}">${esc(t.category)}</span></div><p>${esc(t.definition)}</p>
+    $("#terms").innerHTML = terms.filter((t) => !f || JSON.stringify(t).toLowerCase().includes(f)).map((t) => `<div class="term"><div class="th"><h3>${esc(t.term)}</h3><span>${shaky(t) ? `<span class="pill red" title="Failed its check against the data">failed check</span>` : ""}${t.confidence != null ? `<span class="pill" title="Discover's confidence">${esc(conf(t))}</span>` : ""}<span class="pill ${cat[t.category] || ""}">${esc(t.category)}</span></span></div><p>${esc(t.definition)}</p>${t.synonyms && t.synonyms.length ? `<p class="mut">Also called ${esc(t.synonyms.join(", "))}</p>` : ""}
       <div class="kv">${t.table ? `<span>Held in</span><span><span class="code">${esc(t.table)}</span> ${num(t.rows)} rows</span>` : t.documents ? `<span>Held in</span><span>${t.documents} documents</span>` : ""}
-      ${t.fields.length ? `<span>Fields</span><span>${t.fields.map((x) => `<span class="code" title="${esc(x.meaning)}">${esc(x.column.split(".")[1])}</span>`).join(" ")}</span>` : ""}
-      ${t.relates.length ? `<span>Relates to</span><span>${t.relates.map((r) => `${esc(r.via)} <b>${esc(r.to.join(", "))}</b>`).join("; ")}</span>` : ""}</div></div>`).join("");
+      ${t.fields.length ? `<span>Fields</span><span>${t.fields.map((x) => `<span class="code${shaky(x) ? " warn" : ""}" title="${esc([x.property !== x.column.split(".")[1] ? x.property : "", x.meaning, flag(x)].filter(Boolean).join(" · "))}">${esc(x.column.split(".")[1])}</span>`).join(" ")}</span>` : ""}
+      ${t.relates.length ? `<span>Relates to</span><span>${t.relates.map((r) => `<span title="${esc([r.meaning, r.child_role && r.parent_role ? `${r.child_role} → ${r.parent_role}` : "", flag(r)].filter(Boolean).join(" · "))}">${esc(r.via)} <b>${esc(r.to.join(", "))}</b>${shaky(r) ? ` <span class="pill red">unchecked</span>` : ""}</span>`).join("; ")}</span>` : ""}</div></div>`).join("");
   };
   $("#o-q").addEventListener("input", draw); draw();
   // Two tabs: the vocabulary, and the relations between its concepts (drawn when first shown: SVG lengths need a visible page).
@@ -717,7 +721,7 @@ function drawOntology(terms, onPick) {
     const tgt = find(to); if (!tgt || tgt === t) continue;
     const name = `${t.term}|${r.via}|${tgt.term}`;
     g.setEdge(t.term, tgt.term, {}, name); // labels sit on the lines, so they take no layout space
-    edges.push({ v: t.term, w: tgt.term, name, via: r.via });
+    edges.push({ v: t.term, w: tgt.term, name, via: r.via, r });
   }
   dagre.layout(g);
   const G = g.graph(); svg.setAttribute("viewBox", `0 0 ${G.width} ${G.height}`); svg.style.aspectRatio = `${G.width} / ${G.height}`;
@@ -727,7 +731,8 @@ function drawOntology(terms, onPick) {
   const gE = el("g", {}, svg), gN = el("g", {}, svg), gL = el("g", {}, svg); // labels above the boxes
   for (const e of edges) {
     const d = g.edge(e.v, e.w, e.name);
-    e.path = el("path", { d: smooth(d.points), fill: "none", stroke: "#94a3b8", "stroke-width": 1.3, "marker-end": "url(#oah)", class: "oe" }, gE);
+    e.path = el("path", { d: smooth(d.points), fill: "none", stroke: e.r.status === "failed_check" ? "#d9673f" : "#94a3b8", "stroke-width": 1.3, "stroke-dasharray": e.r.status === "failed_check" ? "5 4" : "", "marker-end": "url(#oah)", class: "oe" }, gE);
+    if (e.r.meaning) el("title", {}, e.path).textContent = `${e.v} ${e.via} ${e.w}: ${e.r.meaning}${e.r.status === "failed_check" ? " (failed its check against the data)" : ""}`;
   }
   // A relation many concepts share ("operated by company") is labelled once, near its target; the rest at their middle.
   const groups = {}; for (const e of edges) (groups[e.via + ">" + e.w] ||= []).push(e);

@@ -48,8 +48,8 @@ DISCOVER_PACKAGE=D:\Discovery\synpuf-1-build
 |---|---|---|---|
 | `synpuf-discover-package.zip` | `synpuf_1gb` | `D:\Discovery\synpuf-discover-package` | Discover output plus hand-written demo files (glossary, labels, map, checked rules) |
 | `synpuf-200mb-discover-package.zip` | `synpuf_200mb_output_1797848553360` | `D:\Discovery\synpuf-200mb-build` | Same as above, Discover run with the AI model |
-| `synpuf-1-discover-package.zip` | `synpuf_1` | `D:\Discovery\synpuf-1-build` | Discover output only, no AI model, nothing hand-written |
-| `synthea-2-discover-package.zip` | `synthea_2` | `D:\Discovery\synthea-2-build` | Discover output only, no AI model, nothing hand-written |
+| `synpuf-1-discover-package.zip` | `synpuf_1` | `D:\Discovery\synpuf-1-build` | Discover output (no AI model) plus the demo's curated vocabulary, ontology, checked rules and map |
+| `synthea-2-discover-package.zip` | `synthea_2` | `D:\Discovery\synthea-2-build` | Discover output only, with its semantic layer (`semantics/`) written by the AI model and checked against the data |
 
 - **Folder or zip:** both work. `DISCOVER_PACKAGE=D:\Discovery\synthea-2-discover-package.zip` unzips it once into `.packages/` and uses that.
 - **Unzipping by hand:** extract the zip so the folder holds `discover_output/<run>/` (and `app/data/`, if the zip has it). Then point `DISCOVER_PACKAGE` at that folder.
@@ -60,7 +60,7 @@ DISCOVER_PACKAGE=D:\Discovery\synpuf-1-build
 ### What a package holds
 | Folder | What is in it | Used for |
 |---|---|---|
-| `discover_output/<run>/` | Discover's own output: rules (`ir/`), processes (`pm4py/`), knowledge graph (`export/`), ontology, provenance, run report | Required |
+| `discover_output/<run>/` | Discover's own output: rules (`ir/`), processes (`pm4py/`), knowledge graph (`export/`), ontology, provenance, run report, and `semantics/` when the run had its semantic layer on | Required |
 | `app/data/` | Data built for this demo by `app/build/`: graph and layout, checked rules, processes, ontology, glossary, labels, map | Optional |
 
 A package without some of `app/data/` still runs. Each missing file falls back to Discover's own output, or the page part is left out:
@@ -73,7 +73,7 @@ A package without some of `app/data/` still runs. Each missing file falls back t
 | `process/model.json` | Discover's process models (`pm4py/with_dedupe.json`) |
 | `process/event_log.csv` | The process maps without case replay |
 | `ontology.ttl` | Discover's ontology (`ontology.ttl` in the run) |
-| `glossary.json` | Discover's ontology classes (`ontology.json`), each on its table. Relations only where a declared foreign key or a confirmed Discover link joins the two tables |
+| `glossary.json` | Vocabulary from the run's `semantics/semantics.json` when it has one: each table's description, each column's business name and description, a name and a sentence for each link, and the business terms. Each item shows Discover's confidence, and one that failed its check against the data is marked. Otherwise Discover's ontology classes (`ontology.json`), with relations only where a declared foreign key or a confirmed Discover link joins two tables |
 | `labels.json`, `map.json` | Column names as activity names, no map |
 
 A database other than DE-SynPUF shows a plain overview (tables, rows, what Discover found) instead of the Medicare findings and charts. The map needs the DE-SynPUF tables.

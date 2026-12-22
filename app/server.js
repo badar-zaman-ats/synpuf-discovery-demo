@@ -2,14 +2,17 @@
 //
 //   node server.js            then open http://127.0.0.1:8740
 //
-// Sources: the RDS PostgreSQL database `synpuf_1gb` (a 1 GB extract of CMS DE-SynPUF: synthetic Medicare
-// beneficiaries and their claims, 2008-2010, no real patients). Processes, rules and links are ASCEND
-// Discover's output on that database. The knowledge graph, ontology, vocabulary and the checked rules
-// are built by build/*.js.
+// Sources: an RDS PostgreSQL database of CMS DE-SynPUF (synthetic Medicare beneficiaries and their
+// claims, no real patients) and ASCEND Discover's output on it, from the package that DISCOVER_PACKAGE
+// names (common.js; the database is the one the run read). Processes, rules and links are Discover's
+// output. The knowledge graph, ontology, vocabulary and the checked rules come from the package's
+// app/data (built by build/*.js); a package without them shows Discover's own graph, rules and ontology.
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const { DATA, DISCOVER_OUT, q, readOnly, claude, awsCredentials, MODEL, readJson } = require("./common");
+const { DATA, DISCOVER_OUT, PACKAGE, DB_NAME, stripPrefix, q, readOnly, claude, awsCredentials, MODEL, readJson } = require("./common");
+const { buildJoins } = require("./build/joins");
+const { layoutGraph } = require("./build/layout");
 const AnthropicMod = require("@anthropic-ai/sdk");
 const Anthropic = AnthropicMod.default || AnthropicMod;
 
@@ -17,21 +20,33 @@ const HERE = __dirname;
 const PORT = Number(process.env.PORT || 8740);
 
 // ---------------------------------------------------------------- Discover's output
-// The built data and Discover's output ship as a separate package (see README, "Place the package").
-{
-  const need = [path.join(DATA, "graph.json"), path.join(DATA, "rules.json"), path.join(DATA, "map.json"), path.join(DISCOVER_OUT, "ir", "ir.json")];
-  const missing = need.filter((f) => !fs.existsSync(f));
-  if (missing.length) {
-    console.error("\nThe data package is not in place. Missing:\n  " + missing.join("\n  ") +
-      "\n\nUnzip synpuf-discover-package.zip into the repo root so that app/data/ and discover_output/ exist (README: 'Place the package').\n");
-    process.exit(1);
-  }
+// Discover's output and the built data ship as a separate package (see README, "Choose the package").
+// Only Discover's rule set is required; every file in app/data is optional.
+if (!fs.existsSync(path.join(DISCOVER_OUT, "ir", "ir.json"))) {
+  console.error(`\nNo Discover run found. Package: ${PACKAGE.root}\nExpected a run folder with ir/ir.json, for example ${path.join(DISCOVER_OUT, "ir", "ir.json")}` +
+    (PACKAGE.runs.length ? `\nRuns in the package: ${PACKAGE.runs.join(", ")} (choose one with DISCOVER_RUN)` : "") +
+    "\n\nSet DISCOVER_PACKAGE in .env to a package zip, the folder it was unzipped into, or a Discovery output folder (README: 'Choose the package').\n");
+  process.exit(1);
 }
 const D = (...p) => path.join(DISCOVER_OUT, ...p);
 // Processes: built from Discover's event log (build/processes.js, trimmed) when present, else Discover's own file.
 const builtModel = readJson(path.join(DATA, "process", "model.json"), null);
-const PROCS_BY = builtModel ? "discover" : "discover";
-const pm4py = builtModel || readJson(D("pm4py", "with_dedupe.json"), {});
+const PROCS_BY = "discover";
+// Discover's own pm4py file names activities and object types with the source prefix; strip it, as build/processes.js does.
+function fromPm4py(raw) {
+  const out = {};
+  for (const [k, v] of Object.entries(raw || {})) {
+    if (!v || typeof v !== "object") continue;
+    const keys = (o) => Object.fromEntries(Object.entries(o || {}).map(([a, c]) => [stripPrefix(a), c]));
+    out[stripPrefix(k)] = { ...v, grain: stripPrefix(k), source_tables: (v.source_tables || []).map(stripPrefix),
+      built_from: "ASCEND Discover's mined event log (pm4py): " + (v.source_tables || []).map(stripPrefix).join(", "),
+      start_activities: keys(v.start_activities), end_activities: keys(v.end_activities),
+      dfg_edges: (v.dfg_edges || []).map((e) => ({ ...e, source: stripPrefix(e.source), target: stripPrefix(e.target), count: e.count ?? e.frequency })).sort((a, b) => b.count - a.count),
+      variants: [...(v.variants || [])].sort((a, b) => b.count - a.count).map((x) => ({ count: x.count, sequence: x.sequence.map(stripPrefix) })) };
+  }
+  return out;
+}
+const pm4py = builtModel || fromPm4py(readJson(D("pm4py", "with_dedupe.json"), {}));
 const ir = readJson(D("ir", "ir.json"), { rule_set: { rules: [] } });
 const optimization = readJson(D("_work", "process_optimization", "process_optimization.json"), { bottlenecks: [], recommendations: [], summary: "" });
 const metrics = readJson(D("_work", "process_optimization", "process_metrics.json"), []);
@@ -62,12 +77,13 @@ const discoverRules = ((ir.rule_set || {}).rules || []).map((r) => ({ ...r, by: 
 const checkedRules = (readJson(path.join(DATA, "rules.json"), { rule_set: { rules: [] } }).rule_set.rules || []).map((r) => ({ ...r, id: "c" + r.id, by: "checked" }));
 const RULES_BY = discoverRules.length && checkedRules.length ? "both" : discoverRules.length ? "discover" : "checked";
 const rules = [...discoverRules, ...checkedRules].map((r) => ({
-  id: r.id, text: r.text, expression: r.expression, severity: r.severity, scope: r.scope,
+  id: r.id, text: stripPrefix(r.text || ""), expression: r.expression, severity: r.severity, scope: r.scope,
   level: r.provenance?.level || ((f) => f.includes("pm4py") || (f.includes("declare4py") && r.form !== "row_predicate") ? "business" : "column")(r.provenance?.found_by || []),
-  tables: (r.scope?.tables || []).map((t) => t.replace(/^synpuf_db__/, "")), columns: (r.scope?.columns || []).map((c) => c.split(".").pop()), implied_by_ddl: r.provenance?.implied_by_ddl, violations: r.provenance?.violations, kind: r.form,
+  tables: (r.scope?.tables || []).map(stripPrefix), columns: (r.scope?.columns || []).map((c) => c.split(".").pop()), implied_by_ddl: r.provenance?.implied_by_ddl, violations: r.provenance?.violations, kind: r.form,
   rows_checked: r.provenance?.rows_checked, check_sql: r.provenance?.check_sql, by: r.by,
 }));
-const joins = readJson(path.join(DATA, "joins.json"), []);
+// Joins: app/data/joins.json, else measured on the database at start-up (build/joins.js).
+let joins = readJson(path.join(DATA, "joins.json"), null);
 const labels = readJson(path.join(DATA, "labels.json"), { activities: {}, processes: {} });
 const WORKFLOWS = labels.workflows ? new Set(labels.workflows) : null;
 const processList = () => Object.entries(pm4py).filter(([k, v]) => v && v.num_cases >= MIN_CASES && (!WORKFLOWS || WORKFLOWS.has(k)))
@@ -93,7 +109,19 @@ function processDetail(type) {
 }
 
 // ---------------------------------------------------------------- graph
-const graph = readJson(path.join(DATA, "graph.json"), { nodes: [], edges: [] });
+// The knowledge graph: app/data/graph.json, else Discover's own graph (export/graph.jsonld).
+function discoverGraph() {
+  const ld = readJson(D("export", "graph.jsonld"), null);
+  const items = (ld && ld["@graph"]) || [];
+  const kindOf = (t) => String(t || "entity").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  const nodes = items.filter((x) => x["semantica:source"] === undefined).map((x) => ({ id: x["@id"], kind: kindOf(x["semantica:type"]), label: stripPrefix(x["semantica:text"] ?? x["@id"]), props: {} }));
+  const ids = new Set(nodes.map((n) => n.id));
+  const edges = items.filter((x) => x["semantica:source"] !== undefined).map((x) => ({ s: x["semantica:source"]["@id"], t: x["semantica:target"]["@id"], type: x["semantica:type"], via: "Discover" }))
+    .filter((e) => ids.has(e.s) && ids.has(e.t));
+  return { nodes, edges };
+}
+const GRAPH_BY = fs.existsSync(path.join(DATA, "graph.json")) ? "built" : "discover";
+const graph = readJson(path.join(DATA, "graph.json"), null) || discoverGraph();
 const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 const adj = new Map();
 for (const e of graph.edges) {
@@ -125,12 +153,41 @@ function neighbourhood(id, PER = 8) {
 }
 
 const glossary = readJson(path.join(DATA, "glossary.json"), null);
-const graphLayout = readJson(path.join(DATA, "graph_layout.json"), null);
+// Vocabulary: app/data/glossary.json, else Discover's ontology (ontology.json): its classes, with the
+// names and comments Discover gave them, each on the table it was inferred from. A relation is shown
+// only where a declared foreign key, or a link Discover confirmed (not a candidate), joins the two
+// classes' tables. The ontology's own object property lists every domain against every range, so
+// pairing those would show links the data does not have. Built after start-up (needs SCHEMA and joins).
+let VOCAB = glossary;
+function discoverVocabulary() {
+  const ont = readJson(D("ontology.json"), null);
+  if (!ont) return null;
+  const classes = (ont.classes || []).map((c) => ({ c, table: c.metadata?.inferred_from ? stripPrefix(c.metadata.inferred_from) : null }));
+  const classOf = new Map(classes.filter((x) => x.table).map((x) => [x.table, x.c.label || x.c.name]));
+  const via = ((ont.properties || []).find((p) => p.type === "object") || {}).name || "references";
+  const terms = classes.map(({ c, table }) => {
+    const t = SCHEMA.find((x) => x.name === table);
+    const to = new Set();
+    for (const j of joins) {
+      if (j.origin !== "declared" && j.status === "candidate") continue;
+      const child = j.from.split(".")[0], parent = j.to.split(".")[0];
+      if (child === table && parent !== table && classOf.has(parent)) to.add(classOf.get(parent));
+    }
+    return { class: c.name, term: c.label || c.name, definition: c.comment || "", category: "Ontology class", table, rows: t ? t.rows : null, documents: null,
+      fields: (t ? t.columns : []).map((col) => ({ property: col.name, column: `${table}.${col.name}`, meaning: col.type, examples: [] })),
+      relates: to.size ? [{ via, to: [...to] }] : [] };
+  });
+  return { built: "discover", terms };
+}
+// The layout: app/data/graph_layout.json, else computed here from the graph (build/layout.js).
+const graphLayout = readJson(path.join(DATA, "graph_layout.json"), null) || (graph.nodes.length ? layoutGraph(graph, glossary) : null);
 const mapData = fs.existsSync(path.join(DATA, "map.json")) ? readJson(path.join(DATA, "map.json")) : null;
 
 // ---------------------------------------------------------------- database facts
 let SCHEMA = null; // [{name, rows, comment, pk, columns:[{name,type}]}]
+let PG_ENGINE = "PostgreSQL";
 async function loadSchema() {
+  PG_ENGINE = `PostgreSQL ${String((await q("select current_setting('server_version') v"))[0].v).split(/[ .]/)[0]}`;
   const cols = await q(`select c.table_name t, c.column_name c, c.data_type ty from information_schema.columns c where c.table_schema = 'public' order by c.table_name, c.ordinal_position`);
   const tabs = await q(`select c.relname t, obj_description(c.oid) cm from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r'`);
   const pks = await q(`select tc.table_name t, string_agg(k.column_name, ',' order by k.ordinal_position) cols from information_schema.table_constraints tc
@@ -269,7 +326,7 @@ async function runTool(name, input) {
     }
     case "glossary": {
       const t = (str(input?.term) || "").toLowerCase();
-      return { terms: (glossary?.terms || []).filter((g) => !t || JSON.stringify(g).toLowerCase().includes(t)).slice(0, 40) };
+      return { terms: (VOCAB?.terms || []).filter((g) => !t || JSON.stringify(g).toLowerCase().includes(t)).slice(0, 40) };
     }
     default: return { error: `unknown tool ${name}` };
   }
@@ -278,7 +335,7 @@ async function runTool(name, input) {
 const SYSTEM = () => `You are Ask Discover, the assistant for a health-plan analytics team. You answer about Medicare beneficiaries, their chronic conditions, their inpatient, outpatient, physician and prescription-drug claims and what they cost.
 
 Your evidence:
-- The live claims database (query_database): a 1 GB extract of CMS DE-SynPUF, the synthetic Medicare public-use files. ${fmt(SCHEMA.find((t) => t.name === "beneficiaries")?.rows || 0)} synthetic beneficiaries, 2008 to 2010. These are not real patients. Money is in US dollars.
+- The live claims database (query_database): ${DB_NAME}, CMS DE-SynPUF data, the synthetic Medicare public-use files. ${fmt(SCHEMA.find((t) => t.name === "beneficiaries")?.rows || 0)} synthetic beneficiaries, 2008 to 2010. These are not real patients. Money is in US dollars.
 - ASCEND Discover's mined processes and links (discover_process, discover_rules), and the rules that hold in the data, each checked on every row it applies to (discover_rules).
 - The knowledge graph (knowledge_graph) and the vocabulary (glossary).
 
@@ -343,30 +400,42 @@ const sendJson = (res, code, body) => { res.writeHead(code, { "Content-Type": "a
 const IDENT = /^[a-z_][a-z0-9_]*$/;
 const cache = new Map();
 const once = async (key, fn) => { if (!cache.has(key)) cache.set(key, fn()); return cache.get(key); };
+// A part of a page that fails is left empty, not the whole page. A table this database does not
+// have (PostgreSQL error 42P01) is final, so that answer is kept; any other failure is tried again.
+const failed = new Set();
+const soft = async (name, fn, empty) => {
+  try { return await fn(); } catch (e) {
+    if (!failed.has(name)) { failed.add(name); console.error(`${name}: ${e.message}`); }
+    if (e.code === "42P01") cache.set(name, Promise.resolve(empty)); else cache.delete(name);
+    return empty;
+  }
+};
 
 const routes = {
   "/api/overview": async () => {
     const totalRows = SCHEMA.reduce((a, t) => a + t.rows, 0);
-    const [pop] = await q(`select count(*)::int bene, count(*) filter (where death_date is not null)::int died, min(sample_number)::int sample from beneficiaries`);
-    const spend = await once("spend", () => q(`select y.year, round(sum(inpatient_medicare_reimbursement))::float ip, round(sum(outpatient_medicare_reimbursement))::float op,
-      round(sum(carrier_medicare_reimbursement))::float car, count(*)::int bene from beneficiary_years y group by 1 order by 1`));
-    const rx = await once("rx", () => q(`select extract(year from service_date)::int as year, count(*)::int fills, round(sum(total_rx_cost_amount))::float cost from prescription_drug_events where extract(year from service_date) between 2008 and 2010 group by 1 order by 1`));
-    const byConds = await once("byconds", () => q(`with c as (select beneficiary_year_id, count(*)::int n from beneficiary_year_conditions group by 1)
-      select least(coalesce(c.n, 0), 8) k, count(*)::int bene, avg(${COST})::float avg from beneficiary_years y left join c on c.beneficiary_year_id = y.id where y.year = 2009 group by 1 order by 1`));
+    // The findings below read the DE-SynPUF tables; on a database without them each part is left empty.
+    const [pop] = await soft("population", () => once("population", () => q(`select count(*)::int bene, count(*) filter (where death_date is not null)::int died, min(sample_number)::int sample from beneficiaries`)), [{}]);
+    const spend = await soft("spend", () => once("spend", () => q(`select y.year, round(sum(inpatient_medicare_reimbursement))::float ip, round(sum(outpatient_medicare_reimbursement))::float op,
+      round(sum(carrier_medicare_reimbursement))::float car, count(*)::int bene from beneficiary_years y group by 1 order by 1`)), []);
+    const rx = await soft("rx", () => once("rx", () => q(`select extract(year from service_date)::int as year, count(*)::int fills, round(sum(total_rx_cost_amount))::float cost from prescription_drug_events where extract(year from service_date) between 2008 and 2010 group by 1 order by 1`)), []);
+    const byConds = await soft("byconds", () => once("byconds", () => q(`with c as (select beneficiary_year_id, count(*)::int n from beneficiary_year_conditions group by 1)
+      select least(coalesce(c.n, 0), 8) k, count(*)::int bene, avg(${COST})::float avg from beneficiary_years y left join c on c.beneficiary_year_id = y.id where y.year = 2009 group by 1 order by 1`)), []);
     const claims = SCHEMA.filter((t) => ["inpatient_claims", "outpatient_claims", "carrier_claims", "prescription_drug_events"].includes(t.name)).reduce((a, t) => a + t.rows, 0);
     return {
       agent: { ready: agentReady },
+      package: { database: DB_NAME, run: PACKAGE.run_name, graph: GRAPH_BY },
       sources: { tables: SCHEMA.length, rows: totalRows, pdf: 0 },
       discover: { processes_by: PROCS_BY, processes: processes.length, cases: processes.reduce((a, p) => a + p.cases, 0), rules: rules.length, rules_by: RULES_BY, links: joins.filter((j) => j.origin === "discover").length, joins: joins.length, declared: joins.filter((j) => j.origin === "declared").length },
-      graph: { nodes: (graphLayout || graph).nodes.length, edges: (graphLayout || graph).edges.length, concepts: glossary?.terms?.length || 0 },
+      graph: { nodes: (graphLayout || graph).nodes.length, edges: (graphLayout || graph).edges.length, concepts: VOCAB?.terms?.length || 0 },
       population: { ...pop, claims },
       counts: Object.fromEntries(SCHEMA.map((t) => [t.name, t.rows])),
-      alerts: await once("alerts", alerts),
+      alerts: await soft("alerts", () => once("alerts", alerts), []),
       spend, rx, byConds,
     };
   },
   "/api/sources": async () => ({
-    database: { engine: "PostgreSQL 17", name: "synpuf_1gb", tables: SCHEMA.map(({ name, rows, comment, pk, columns }) => ({ name, rows, comment, pk, columns: columns.length })) },
+    database: { engine: PG_ENGINE, name: DB_NAME, tables: SCHEMA.map(({ name, rows, comment, pk, columns }) => ({ name, rows, comment, pk, columns: columns.length })) },
     documents: [],
   }),
   "/api/table": async (u) => {
@@ -392,7 +461,7 @@ const routes = {
     if (s && !id) return { matches: findNodes(s, 12) };
     return neighbourhood(id || (graph.nodes.find((n) => n.kind === "table" && /beneficiaries$/.test(n.label)) || graph.nodes[0] || {}).id) || [404, { error: "unknown node" }];
   },
-  "/api/glossary": async () => glossary || { terms: [] },
+  "/api/glossary": async () => VOCAB || { terms: [] },
   "/api/labels": async () => labels,
   "/api/graph/full": async () => graphLayout || [404, { error: "layout not built" }],
 };
@@ -410,9 +479,10 @@ const server = http.createServer(async (req, res) => {
       return Array.isArray(out) ? sendJson(res, out[0], out[1]) : sendJson(res, 200, out);
     }
     if (req.method === "GET" && url.pathname === "/ontology.ttl") {
-      const p = path.join(DATA, "ontology.ttl");
-      if (!fs.existsSync(p)) return sendJson(res, 404, { error: "ontology not built" });
-      res.writeHead(200, { "Content-Type": TYPES[".ttl"], "Content-Disposition": "attachment; filename=medicare_claims_ontology.ttl" });
+      // The ontology: app/data/ontology.ttl, else Discover's own (ontology.ttl in the run).
+      const p = [path.join(DATA, "ontology.ttl"), D("ontology.ttl")].find((f) => fs.existsSync(f));
+      if (!p) return sendJson(res, 404, { error: "ontology not built" });
+      res.writeHead(200, { "Content-Type": TYPES[".ttl"], "Content-Disposition": `attachment; filename=${DB_NAME}_ontology.ttl` });
       return res.end(fs.readFileSync(p));
     }
     if (req.method === "POST" && url.pathname === "/api/ask") {
@@ -442,11 +512,15 @@ const server = http.createServer(async (req, res) => {
 });
 
 loadSchema().then(async () => {
+  if (!joins) { joins = await buildJoins(); console.log(`joins: measured on the database (${joins.length}); the package has no joins.json`); }
+  if (!VOCAB) { VOCAB = discoverVocabulary(); if (VOCAB) console.log(`vocabulary: Discover's ontology (${VOCAB.terms.length} classes); the package has no glossary.json`); }
   await checkAgent();
   setInterval(checkAgent, 60e3).unref();
-  once("alerts", alerts).catch((e) => console.error("alerts:", e.message)); // warm the cache
+  routes["/api/overview"]().catch((e) => console.error("overview:", e.message)); // warm the cache
 }).then(() => server.listen(PORT, "127.0.0.1", () => {
   console.log(`ASCEND Discover · Medicare claims  http://127.0.0.1:${PORT}`);
-  console.log(`database: ${SCHEMA.length} tables · Discover: ${processes.length} processes, ${rules.length} rules · graph: ${graph.nodes.length} nodes`);
+  console.log(`package: ${PACKAGE.root}${PACKAGE.runs.length > 1 ? ` · runs: ${PACKAGE.runs.join(", ")}` : ""}`);
+  console.log(`run: ${DISCOVER_OUT} · built data: ${fs.existsSync(DATA) ? DATA : "none (Discover's own output)"}`);
+  console.log(`database: ${DB_NAME}, ${SCHEMA.length} tables · Discover: ${processes.length} processes, ${rules.length} rules · graph (${GRAPH_BY === "built" ? "built" : "Discover's"}): ${graph.nodes.length} nodes`);
   console.log(`Ask Discover: ${client ? (agentReady ? `Claude on Amazon Bedrock (${process.env.AWS_REGION})` : "configured, AWS sign-in needed (aws sso login --profile forge)") : "OFF"}`);
 })).catch((e) => { console.error("Database not reachable:", e.message); process.exit(1); });

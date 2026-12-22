@@ -1,6 +1,12 @@
 .env
 node_modules/
 *.log
-# Shipped separately as synpuf-discover-package.zip (see README, "Place the package")
+# Shipped separately as package zips (see README, "Choose the package")
 app/data/
 discover_output/
+
+# Unzipped package files (DISCOVER_PACKAGE pointing at a .zip)
+.packages/
+
+# Python bytecode
+__pycache__/

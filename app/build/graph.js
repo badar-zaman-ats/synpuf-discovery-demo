@@ -7,11 +7,11 @@
 // Node kinds: dataset, table, column, condition, drg, diagnosis, service, drug, state, provider,
 // physician, beneficiary, process, rule.
 const path = require("path");
-const { DATA, DISCOVER_OUT, q, pool, readJson, writeJson } = require("../common");
+const { DATA, DISCOVER_OUT, DB_NAME, q, pool, readJson, writeJson, stripPrefix } = require("../common");
 const N = require("./lib/names");
 
 const TOP = { drg: 60, dx: 150, service: 60, drug: 60, provider: 400, physician: 400, beneficiary: 250 };
-const strip = (s) => String(s).replace(/synpuf_db__/g, "");
+const strip = stripPrefix;
 const num = (n) => Number(n).toLocaleString("en-US");
 const usd = (n) => "$" + Math.round(Number(n)).toLocaleString("en-US");
 const pct = (x, d = 1) => (100 * x).toFixed(d) + "%";
@@ -61,13 +61,13 @@ const COLUMNS = {
   const refBy = {};
   for (const j of fks) (refBy[j.to.split(".")[0]] ||= []).push(j.from.split(".")[0]);
 
-  node("dataset:synpuf", "dataset", "CMS DE-SynPUF Medicare claims (1 GB extract)", {
-    description: "A 1 GB extract of CMS DE-SynPUF sample 2: synthetic Medicare claims, 2008-2010. No real patients. Loaded into PostgreSQL (synpuf_1gb) in 15 normalized tables.",
-    source: "CMS Data Entrepreneurs' Synthetic Public Use File (DE-SynPUF)", beneficiaries: rows.beneficiaries, tables: tabs.length, rows: total, declared_foreign_keys: fks.length, period: "2008-2010", synthetic: "yes",
+  node("dataset:synpuf", "dataset", `CMS DE-SynPUF Medicare claims (${DB_NAME})`, {
+    description: `CMS DE-SynPUF synthetic Medicare claims in the PostgreSQL database ${DB_NAME}: ${tabs.length} tables. No real patients.`,
+    source: "CMS Data Entrepreneurs' Synthetic Public Use File (DE-SynPUF)", database: DB_NAME, beneficiaries: rows.beneficiaries, tables: tabs.length, rows: total, declared_foreign_keys: fks.length, synthetic: "yes",
   });
   for (const t of tabs) {
     node(`table:${t.t}`, "table", t.t, { rows: rows[t.t], description: t.cm, columns: cols.filter((c) => c.t === t.t).length, referenced_by: [...new Set(refBy[t.t] || [])].join(", ") });
-    edge("dataset:synpuf", `table:${t.t}`, "HAS_TABLE", "synpuf_1gb schema");
+    edge("dataset:synpuf", `table:${t.t}`, "HAS_TABLE", `${DB_NAME} schema`);
   }
   for (const j of fks) edge(`table:${j.from.split(".")[0]}`, `table:${j.to.split(".")[0]}`, "REFERENCES", `${j.from} -> ${j.to} (${num(j.matched)} of ${num(j.rows)} rows resolve)`);
 

@@ -1,5 +1,5 @@
-// ASCEND Discover · Medicare claims. Every view reads the server's API: the live Postgres database (a 1 GB
-// extract of CMS DE-SynPUF, synthetic Medicare claims), Discover's output and the knowledge graph.
+// ASCEND Discover · Medicare claims. Every view reads the server's API: the live Postgres database (CMS
+// DE-SynPUF, synthetic Medicare claims; the package names which database), Discover's output and the knowledge graph.
 {
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -34,11 +34,14 @@ const figs = (list) => list.map((f) => `<div class="fg ${f.cls || ""}"><span>${e
 // ======================================================================= overview
 async function initHome() {
   [OV, LB] = await Promise.all([get("/api/overview"), get("/api/labels")]);
+  // A database without the DE-SynPUF tables has no spend, findings or charts: the overview shows the
+  // database and what Discover found in it, and the SynPUF panels are hidden.
+  if (!OV.spend.length) return initHomePlain();
   const a = OV.alerts, c = OV.counts || {}, P = OV.population;
   const y9 = OV.spend.find((r) => r.year === 2009) || OV.spend[OV.spend.length - 1];
   const tot9 = y9.ip + y9.op + y9.car;
   $("#h-title").textContent = `${a.length} findings need attention across ${num(P.bene)} Medicare beneficiaries`;
-  $("#h-sub").textContent = `${num(P.claims)} inpatient, outpatient, physician and prescription claims for ${num(P.bene)} synthetic beneficiaries, 2008 to 2010, read live from the claims database. A 1 GB extract of CMS DE-SynPUF: no real patients.`;
+  $("#h-sub").textContent = `${num(P.claims)} inpatient, outpatient, physician and prescription claims for ${num(P.bene)} synthetic beneficiaries, 2008 to 2010, read live from the claims database ${OV.package.database}. CMS DE-SynPUF data: no real patients.`;
   $("#h-figs").innerHTML = figs([
     { v: num(P.bene), l: "beneficiaries" }, { v: num(P.claims), l: "claims and fills" },
     { v: `$${(tot9 / 1e6).toFixed(0)}M`, l: `Medicare reimbursement ${y9.year}` }, { v: `$${num(Math.round(tot9 / y9.bene))}`, l: `per beneficiary ${y9.year}`, cls: "alert" },
@@ -63,6 +66,22 @@ async function initHome() {
   $$(".lin").forEach((e) => e.addEventListener("click", () => go(e.dataset.v)));
   $("#agent-alert").onclick = () => liveAlert(a.map((x) => x.title));
   $("#status").innerHTML = `<span class="av">MC</span><div><b>Medicare claims · synthetic</b><small><span class="live" style="${OV.agent.ready ? "" : "background:var(--red)"}"></span>${OV.agent.ready ? "Agent live" : "Agent off"} · CMS DE-SynPUF</small></div>`;
+}
+function initHomePlain() {
+  const d = OV.discover, g = OV.graph, s = OV.sources, db = OV.package.database;
+  $("#h-title").textContent = `What Discover found in ${db}`;
+  $("#h-sub").textContent = `${s.tables} tables and ${num(s.rows)} rows, read live from the PostgreSQL database ${db}.`;
+  $("#h-figs").innerHTML = figs([{ v: s.tables, l: "tables" }, { v: num(s.rows), l: "rows" }, { v: d.processes, l: "processes mined" }, { v: num(d.rules), l: "rules mined" }]);
+  $("#inc-title").closest(".grid2").hidden = true;
+  $("#alerts").hidden = true; $("#alerts-live").hidden = true; $("#agent-alert").closest("h2").hidden = true;
+  $("#lineage").innerHTML = [
+    ["sources", "Sources", `${s.tables} tables`, `${num(s.rows)} rows in PostgreSQL · ${d.declared} foreign keys`],
+    ["process", "Discover", `${d.processes} processes`, `${d.links + d.declared} links · ${num(d.rules)} rules`],
+    ["graph", "Enterprise context", `${num(g.nodes)} nodes`, `${num(g.edges)} relationships · ${g.concepts} concepts`],
+    ["ask", "Agent", OV.agent.ready ? "Live" : "Off", OV.agent.ready ? "Claude, answering from all of it with sources" : "Needs an AWS sign-in: aws sso login --profile forge"],
+  ].map(([v, h, b, s2]) => `<div class="lin" data-v="${v}"><h5>${h}</h5><b>${esc(b)}</b><span>${esc(s2)}</span></div>`).join("");
+  $$(".lin").forEach((e) => e.addEventListener("click", () => go(e.dataset.v)));
+  $("#status").innerHTML = `<span class="av">DB</span><div><b>${esc(db)}</b><small><span class="live" style="${OV.agent.ready ? "" : "background:var(--red)"}"></span>${OV.agent.ready ? "Agent live" : "Agent off"} · ASCEND Discover</small></div>`;
 }
 function sized(svg) { const r = svg.getBoundingClientRect(); return [Math.max(300, r.width), Math.max(200, r.height)]; }
 const SVC = [["ip", "#123152", "Inpatient"], ["op", "#2779c2", "Outpatient"], ["car", "#86c2f1", "Physician (carrier)"]];
@@ -121,10 +140,16 @@ async function initSources() {
   const rows = src.database.tables.reduce((a, t) => a + t.rows, 0);
   rr.joins = rr.joins.filter((j) => j.status !== "candidate");
   const decl = rr.joins.filter((j) => j.origin === "declared"), disc = rr.joins.filter((j) => j.origin === "discover");
-  $("#s-sub").textContent = `One live PostgreSQL database: a 1 GB extract of the CMS DE-SynPUF synthetic Medicare claims. The schema declares ${decl.length} foreign keys, and Discover read them and the data to confirm every link${disc.length ? `, finding ${disc.length} more on its own` : ""}. Click a table to see its live rows.`;
-  $("#s-figs").innerHTML = figs([{ v: src.database.tables.length, l: "tables" }, { v: num(rows), l: "rows" }, { v: decl.length + disc.length, l: "links, all resolving" }, { v: "2008–2010", l: "years of claims" }]);
+  $("#s-sub").textContent = `One live PostgreSQL database, ${src.database.name}${src.database.tables.some((t) => t.name === "beneficiaries") ? ": CMS DE-SynPUF synthetic Medicare claims" : ""}. The schema declares ${decl.length} foreign keys, and Discover read them and the data to confirm every link${disc.length ? `, finding ${disc.length} more on its own` : ""}. Click a table to see its live rows.`;
+  const synpuf = src.database.tables.some((t) => t.name === "beneficiaries"), links = decl.length + disc.length;
+  const whole = rr.joins.filter((j) => j.origin !== "measured" && j.coverage === 1).length;
+  $("#s-figs").innerHTML = figs([{ v: src.database.tables.length, l: "tables" }, { v: num(rows), l: "rows" },
+    { v: links, l: whole === links ? "links, all resolving" : `links, ${whole} fully resolving` },
+    ...(synpuf ? [{ v: "2008–2010", l: "years of claims" }] : [])]);
+  const mKey = document.querySelector("#erd")?.closest(".panel")?.querySelector(".ln.m");
+  if (mKey) { const show = rr.joins.some((j) => j.origin === "measured"); mKey.style.display = show ? "" : "none"; if (mKey.nextSibling) mKey.nextSibling.textContent = show ? "Added by us, measured on the data" : ""; }
   drawErd(src.database.tables, rr.joins);
-  openTable("beneficiaries");
+  openTable((src.database.tables.find((t) => t.name === "beneficiaries") || src.database.tables[0] || {}).name);
 }
 function drawErd(tables, joins) {
   const svg = $("#erd"); svg.innerHTML = "";
@@ -132,7 +157,12 @@ function drawErd(tables, joins) {
   const used = {};
   for (const j of joins) for (const r of [parseRef(j.from), parseRef(j.to)]) { (used[r.t] ||= new Set()); r.cols.forEach((c) => used[r.t].add(c)); }
   const box = {};
-  tables.forEach((t, i) => { const p = ERD_POS[t.name] || [20 + (i % 4) * 300, 700]; const cols = [...new Set([...t.pk, ...(used[t.name] || [])])]; box[t.name] = { x: p[0], y: p[1], cols, t, h: HEAD + 8 + cols.length * RH + (t.columns > cols.length ? RH : 0) }; });
+  // Tables the fixed layout does not place are stacked in four columns below it, each under the shortest column.
+  const colY = [0, 1, 2, 3].map(() => (tables.some((t) => ERD_POS[t.name]) ? 870 : 20));
+  tables.forEach((t) => { const cols = [...new Set([...t.pk, ...(used[t.name] || [])])]; const h = HEAD + 8 + cols.length * RH + (t.columns > cols.length ? RH : 0);
+    let p = ERD_POS[t.name];
+    if (!p) { const k = colY.indexOf(Math.min(...colY)); p = [20 + k * 310, colY[k]]; colY[k] += h + 40; }
+    box[t.name] = { x: p[0], y: p[1], cols, t, h }; });
   const H = Math.max(...Object.values(box).map((b) => b.y + b.h)) + 16;
   svg.setAttribute("viewBox", `0 0 1240 ${H}`); svg.style.height = `${H}px`;
   const rowY = (b, c) => b.y + HEAD + 4 + Math.max(0, b.cols.indexOf(c)) * RH + RH / 2;
@@ -183,6 +213,8 @@ const METRICS = { bene: ["Beneficiaries", [219, 234, 250], [18, 49, 82], (s) => 
 const mapData = async () => (MD ||= await get("/api/map"));
 async function initTwin() {
   const md = await mapData();
+  // The map's geography (map.json) is part of the built data; a package without it has no map.
+  if (!md || md.error || !md.box) { $("#bmap").replaceWith(Object.assign(document.createElement("p"), { className: "empty", textContent: "This package has no map data (app/data/map.json)." })); return; }
   const cv = $("#bmap"), B = md.box, k = Math.cos(((B.s + B.n) / 2) * Math.PI / 180);
   const P = (lon, lat) => [(lon - B.w) * k, B.n - lat];
   SM = { cv, ctx: cv.getContext("2d"), view: { x: 0, y: 0, s: 1 }, W: (B.e - B.w) * k, H: B.n - B.s, P, box: B, metric: "cost", sel: null, states: [], year: mapYear, hover: null };
@@ -559,13 +591,20 @@ function drawHover(ctx, d, st) {
 }
 async function initGraph() {
   const data = await get("/api/graph/full");
+  if (!data.nodes) { $("#g-sub").textContent = "This package has no knowledge graph."; return; }
   const { Graph, Sigma, FA2Layout, forceAtlas2 } = window.GraphStack;
+  // Kinds the demo has no colour for (Discover's own graph: Table, Rule, ProcessStep, ...) get one from a fixed palette.
+  const PALETTE = ["#7a93ad", "#7ed957", "#4ea3e6", "#eda100", "#e87ba4", "#9085e9", "#14b8a6", "#eb6834", "#a3b83a", "#f5c542", "#c4b5fd", "#94a3b8", "#1baf7a", "#5b6b7b"];
+  let pi = 0;
+  for (const k of [...new Set(data.nodes.map((n) => n.k))].sort()) if (!KIND[k]) KIND[k] = [PALETTE[pi++ % PALETTE.length], human(k).replace(/^./, (c) => c.toUpperCase())];
   const G = new Graph({ type: "undirected" });
   // Start from the settled layout as built (build/layout.js). The live layout is off until someone turns it on or drags a node.
   for (const n of data.nodes) G.addNode(n.id, { x: n.x, y: n.y, size: Math.min(16, 2.2 + Math.sqrt(n.d) * 1.15), color: (KIND[n.k] || ["#888"])[0], label: n.l, kind: n.k, props: n.p || {} });
   for (const [s, t, type, via] of data.edges) { const a = data.nodes[s].id, b = data.nodes[t].id; if (!G.hasEdge(a, b)) G.addEdge(a, b, { type: "line", rel: type, via, size: 0.7, color: "rgba(134,194,241,0.26)" }); }
   const counts = {}; G.forEachNode((_, a) => (counts[a.kind] = (counts[a.kind] || 0) + 1));
-  $("#g-sub").textContent = `${num(G.order)} nodes and ${num(G.size)} relationships: the tables and their key columns, the chronic conditions, DRGs, diagnoses, procedures and drugs in the claims, the states, Discover\'s processes and the rules that hold in the data.`;
+  $("#g-sub").textContent = OV && OV.package && OV.package.graph === "discover"
+    ? `${num(G.order)} nodes and ${num(G.size)} relationships in Discover's own knowledge graph. The legend counts each kind.`
+    : `${num(G.order)} nodes and ${num(G.size)} relationships: the tables and their key columns, the chronic conditions, DRGs, diagnoses, procedures and drugs in the claims, the states, Discover\'s processes and the rules that hold in the data.`;
   const hiddenKinds = new Set();
   $("#g-kinds").innerHTML = Object.entries(KIND).filter(([k]) => counts[k]).map(([k, [c, n]]) => `<button data-k="${k}"><i style="background:${c}"></i>${n}<span>${num(counts[k])}</span></button>`).join("") + `<button id="g-live"><i style="background:#4ea3e6"></i>Live layout<span>off</span></button>`;
   const st = { hover: null, sel: null, nb: new Set() };

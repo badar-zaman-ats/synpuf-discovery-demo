@@ -9,7 +9,7 @@
 //   1 GB event log. Events are de-duplicated the way Discover's model is (same activity, same
 //   timestamp, same case counts once). Column 5 is beneficiaries.id of the beneficiary the case
 //   belongs to (empty when a case spans many beneficiaries: DRG, hospital, admitting diagnosis).
-// Names: Discover prefixes tables with synpuf_db__; the demo uses the database's own table names.
+// Names: Discover prefixes tables with the source name (synpuf_db__); the demo uses the database's own table names.
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
@@ -21,10 +21,7 @@ if (!process.env.PROCESSES_CHILD) {
   process.exit(r.status === null ? 1 : r.status);
 }
 
-const { DATA, DISCOVER_OUT, q, pool } = require("../common");
-
-const PREFIX = "synpuf_db__";
-const strip = (s) => String(s).replace(new RegExp(PREFIX, "g"), "");
+const { DATA, DISCOVER_OUT, q, pool, stripPrefix: strip } = require("../common");
 // Sample size per object type: up to `cases` whole cases, stopping early at `events` events, so the
 // whole file stays near 20 MB. Types with long cases (a beneficiary's 154 events on average) get fewer cases.
 const SAMPLE = {
@@ -104,8 +101,13 @@ const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h
   };
   if (chosen.beneficiaries) {
     benOf.beneficiaries = new Map();
-    const ids = chosen.beneficiaries.map(([k]) => Number(k));
-    for (let i = 0; i < ids.length; i += 5000) for (const r of await q(`select id from beneficiaries where id = any($1)`, [ids.slice(i, i + 5000)])) benOf.beneficiaries.set(String(r.id), r.id);
+    // Discover keys a beneficiary case on beneficiaries.id or on the business key desynpuf_id,
+    // whichever it chose for the run; both map to beneficiaries.id here.
+    const keys = chosen.beneficiaries.map(([k]) => String(k));
+    for (let i = 0; i < keys.length; i += 5000) for (const r of await q(`select id, desynpuf_id from beneficiaries where id::text = any($1) or desynpuf_id = any($1)`, [keys.slice(i, i + 5000)])) {
+      benOf.beneficiaries.set(String(r.id), r.id);
+      benOf.beneficiaries.set(String(r.desynpuf_id).trim(), r.id);
+    }
   }
   for (const t of ["inpatient_claims", "outpatient_claims", "carrier_claims"]) if (chosen[t]) await lookup(t, t);
 

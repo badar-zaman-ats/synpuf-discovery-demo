@@ -173,23 +173,57 @@ function semanticsVocabulary() {
     nameOf.set(table, used.has(base) ? `${base} (${stripPrefix(table)})` : base); used.set(base, table);
   }
   const mark = (o) => ({ confidence: o.confidence ?? null, status: o.status || null });
+  // What each table is, as Discover's process step decided it (ocel/decisions.json): an entity, an event record, a link
+  // record (rows that join entities, such as claim lines) or a lookup list. A run without that file keeps "Entity".
+  const TABLE_ROLE = { entity: "Entity", event_record: "Event record", link: "Link record", lookup: "Lookup" };
+  const roleOf = new Map((readJson(D("ocel", "decisions.json"), null)?.meaning?.tables || []).filter((x) => x.table && TABLE_ROLE[x.role]).map((x) => [x.table, TABLE_ROLE[x.role]]));
+  // A business term takes its category from the role Discover gave its columns (measure, date, category, code or id).
+  const COL_CAT = { measure: "Measure", timestamp: "Date", category: "Category", identifier: "Code or ID", reference: "Code or ID", attribute: "Attribute", flag: "Attribute" };
+  const colRole = (ref) => { const [tk, ...c] = ref.split("."); return sem.tables[tk]?.columns?.[c.join(".")]?.role; };
+  const termCategory = (cols) => { const n = {}; for (const r of cols) { const c = COL_CAT[colRole(r)]; if (c) n[c] = (n[c] || 0) + 1; } return Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] || "Business term"; };
+  const rowsOf = (tk) => { const live = (SCHEMA || []).find((x) => x.name === stripPrefix(tk)); return live ? live.rows : sem.tables[tk].rows ?? null; };
+  const tablesOf = (cols) => { const seen = new Map(); for (const ref of cols || []) { const tk = ref.split(".")[0]; if (sem.tables[tk] && !seen.has(tk)) seen.set(tk, { name: stripPrefix(tk), rows: rowsOf(tk) }); } return [...seen.values()]; };
+  const fieldsOf = (cols) => (cols || []).map((ref) => ({ property: ref.split(".").pop(), column: stripPrefix(ref.split(".")[0]) + "." + ref.split(".").slice(1).join("."), meaning: "", examples: [] }));
   const terms = Object.entries(sem.tables).map(([table, t]) => {
-    const live = (SCHEMA || []).find((x) => x.name === stripPrefix(table));
-    const relates = ((sem.relations || {}).links || []).filter((l) => l.child_table === table && l.name && sem.tables[l.parent_table]).map((l) => ({
-      via: l.name, to: [nameOf.get(l.parent_table)], meaning: l.meaning || "", parent_role: l.parent_role || "", child_role: l.child_role || "", cardinality: l.cardinality || "", ...mark(l) }));
-    return { class: nameOf.get(table), term: nameOf.get(table), definition: t.description || "", grain: t.grain || "", category: "Entity", table: stripPrefix(table), rows: live ? live.rows : t.rows ?? null, documents: null,
+    // Discover words each link as a verb read from the parent to the child ("a carrier claim itemizes its service lines"),
+    // so the relation is listed on the parent table and points at the child table.
+    const relates = ((sem.relations || {}).links || []).filter((l) => l.parent_table === table && l.name && sem.tables[l.child_table]).map((l) => ({
+      via: l.name, to: [nameOf.get(l.child_table)], meaning: l.meaning || "", parent_role: l.parent_role || "", child_role: l.child_role || "", cardinality: l.cardinality || "", ...mark(l) }))
+      .filter((r, i, all) => all.findIndex((x) => x.via === r.via && x.to[0] === r.to[0]) === i);
+    return { class: nameOf.get(table), term: nameOf.get(table), definition: t.description || "", grain: t.grain || "", category: roleOf.get(table) || "Entity", table: stripPrefix(table), rows: rowsOf(table), documents: null,
       fields: Object.entries(t.columns || {}).map(([col, c]) => ({ property: c.business_name || col, column: `${stripPrefix(table)}.${col}`, meaning: c.description || "", examples: [], role: c.role || "", ...mark(c) })),
       relates, ...(t.confidence != null ? { confidence: t.confidence } : {}), status: relates.some((r) => r.status === "failed_check") ? "has_unchecked_links" : null };
   });
   const taken = new Set(terms.map((t) => t.term.toLowerCase()));
+  const nameFor = (base, kind) => { const name = taken.has(base.toLowerCase()) ? `${base} (${kind})` : base; taken.add(name.toLowerCase()); return name; };
+  const termsByCol = new Map(); // column -> the business terms that cover it
   for (const m of sem.terms || []) {
     if (!m.name) continue;
     // A business term can share a name with a table's entity ("Patient"); the page keys concepts by name, so keep both.
-    const name = taken.has(m.name.toLowerCase()) ? `${m.name} (business term)` : m.name; taken.add(name.toLowerCase());
-    terms.push({ class: name, term: name, definition: m.definition || "", synonyms: m.synonyms || [], category: "Business term", table: null, rows: null, documents: null,
-      fields: (m.columns || []).map((ref) => ({ property: ref.split(".").pop(), column: stripPrefix(ref.split(".")[0]) + "." + ref.split(".").slice(1).join("."), meaning: "", examples: [] })),
-      relates: [], ...mark(m) });
+    const name = nameFor(m.name, "business term");
+    for (const ref of m.columns || []) (termsByCol.get(ref) || termsByCol.set(ref, []).get(ref)).push({ name, size: (m.columns || []).length });
+    // The tables a term's columns live in. Each gets one link: Discover recorded the columns, so this adds no relation it
+    // did not measure. A term inside one table is an attribute of it; a term across tables appears in each.
+    const byTable = new Map();
+    for (const ref of m.columns || []) { const [tk, ...col] = ref.split("."); if (sem.tables[tk]) (byTable.get(tk) || byTable.set(tk, []).get(tk)).push(col.join(".")); }
+    const found = [...byTable].map(([tk, cols]) => ({ via: byTable.size === 1 ? "attribute of" : "appears in", to: [nameOf.get(tk)],
+      meaning: `Columns for "${m.name}" in ${stripPrefix(tk)}: ${cols.slice(0, 8).join(", ")}${cols.length > 8 ? ", …" : ""}` })); // a measured fact: a term's own check is shown on its box
+    terms.push({ class: name, term: name, definition: m.definition || "", synonyms: m.synonyms || [], category: termCategory(m.columns || []), table: null, tables: tablesOf(m.columns), rows: null, documents: null,
+      fields: fieldsOf(m.columns), relates: found, ...mark(m) });
   }
+  // Derived outcomes and metrics: Discover ran each one's SQL against the data, so the columns it names are measured.
+  // Each points at the most specific business term that covers one of its columns, else at the column's table.
+  const pick = (ref) => { const best = (termsByCol.get(ref) || []).slice().sort((a, b) => a.size - b.size)[0]; const tk = ref.split(".")[0]; return best ? best.name : sem.tables[tk] ? nameOf.get(tk) : null; };
+  const addCalc = (x, category, verb, definition, sql) => {
+    if (!x.name) return;
+    const name = nameFor(x.name, category.toLowerCase());
+    const to = [...new Set((x.columns || []).map(pick).filter(Boolean))].slice(0, 6);
+    terms.push({ class: name, term: name, definition, category, table: null, tables: tablesOf(x.columns), rows: null, documents: null, fields: fieldsOf(x.columns),
+      relates: to.map((t) => ({ via: verb, to: [t], meaning: String(sql || "").slice(0, 240) })),
+      confidence: x.confidence ?? null, status: x.status === "fails" ? "failed_check" : null });
+  };
+  for (const d of sem.derived || []) addCalc(d, "Derived outcome", d.kind === "calculation" ? "calculated from" : "defined from", d.meaning || "", d.expression);
+  for (const m of sem.metrics || []) addCalc(m, "Metric", "measured on", m.definition || "", m.sql);
   return { built: "discover-semantics", terms };
 }
 function discoverVocabulary() {

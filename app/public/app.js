@@ -684,7 +684,8 @@ async function openGraph(id) {
 // ======================================================================= glossary
 async function initGlossary() {
   const g = await get("/api/glossary"), terms = g.terms || [];
-  const cat = { Party: "blue", Financial: "green", Event: "red", Regulatory: "amber", Document: "blue", Entity: "blue", "Business term": "green" };
+  const cat = { Party: "blue", Financial: "green", Event: "red", Regulatory: "amber", Document: "blue", Entity: "blue", "Business term": "green",
+    "Event record": "red", "Link record": "amber", Lookup: "", Measure: "green", Date: "blue", Category: "amber", "Code or ID": "", Attribute: "green", "Derived outcome": "red", Metric: "amber" };
   // Discover's own answers carry a confidence and whether they passed its data check: a failed one stays visible, marked.
   const shaky = (x) => x && x.status === "failed_check";
   const conf = (x) => (x && x.confidence != null ? `confidence ${Number(x.confidence).toFixed(2)}` : "");
@@ -692,7 +693,7 @@ async function initGlossary() {
   const draw = () => {
     const f = $("#o-q").value.toLowerCase();
     $("#terms").innerHTML = terms.filter((t) => !f || JSON.stringify(t).toLowerCase().includes(f)).map((t) => `<div class="term"><div class="th"><h3>${esc(t.term)}</h3><span>${shaky(t) ? `<span class="pill red" title="Failed its check against the data">failed check</span>` : ""}${t.confidence != null ? `<span class="pill" title="Discover's confidence">${esc(conf(t))}</span>` : ""}<span class="pill ${cat[t.category] || ""}">${esc(t.category)}</span></span></div><p>${esc(t.definition)}</p>${t.synonyms && t.synonyms.length ? `<p class="mut">Also called ${esc(t.synonyms.join(", "))}</p>` : ""}
-      <div class="kv">${t.table ? `<span>Held in</span><span><span class="code">${esc(t.table)}</span> ${num(t.rows)} rows</span>` : t.documents ? `<span>Held in</span><span>${t.documents} documents</span>` : ""}
+      <div class="kv">${t.table ? `<span>Held in</span><span><span class="code">${esc(t.table)}</span> ${num(t.rows)} rows</span>` : t.tables?.length ? `<span>Held in</span><span>${t.tables.map((x) => `<span class="code">${esc(x.name)}</span> ${num(x.rows)} rows`).join(" · ")}</span>` : t.documents ? `<span>Held in</span><span>${t.documents} documents</span>` : ""}
       ${t.fields.length ? `<span>Fields</span><span>${t.fields.map((x) => `<span class="code${shaky(x) ? " warn" : ""}" title="${esc([x.property !== x.column.split(".")[1] ? x.property : "", x.meaning, flag(x)].filter(Boolean).join(" · "))}">${esc(x.column.split(".")[1])}</span>`).join(" ")}</span>` : ""}
       ${t.relates.length ? `<span>Relates to</span><span>${t.relates.map((r) => `<span title="${esc([r.meaning, r.child_role && r.parent_role ? `${r.child_role} → ${r.parent_role}` : "", flag(r)].filter(Boolean).join(" · "))}">${esc(r.via)} <b>${esc(r.to.join(", "))}</b>${shaky(r) ? ` <span class="pill red">unchecked</span>` : ""}</span>`).join("; ")}</span>` : ""}</div></div>`).join("");
   };
@@ -707,8 +708,14 @@ async function initGlossary() {
   document.querySelectorAll("#o-tabs button").forEach((b) => b.addEventListener("click", () => tab(b.dataset.t)));
 }
 // The ontology's classes and their object properties, as a class diagram.
-const ONT_COLOR = { Party: "#2779c2", Financial: "#1baf7a", Event: "#d9673f", Activity: "#0f766e", Regulatory: "#c98a2b", Document: "#6250d6", Location: "#64748b" };
-function drawOntology(terms, onPick) {
+const ONT_COLOR = { Entity: "#2779c2", "Event record": "#d9673f", "Link record": "#0f766e", Lookup: "#94a3b8", Measure: "#1baf7a", Date: "#6250d6", Category: "#c98a2b", "Code or ID": "#0891b2",
+  Attribute: "#84a431", "Derived outcome": "#be185d", Metric: "#7c3aed", "Business term": "#1baf7a", Party: "#2779c2", Financial: "#1baf7a", Event: "#d9673f", Activity: "#0f766e", Regulatory: "#c98a2b", Document: "#6250d6", Location: "#64748b" };
+const HIDDEN = new Set(); // categories switched off by clicking them in the legend
+let hiddenSet = false;
+function drawOntology(allTerms, onPick) {
+  // A large vocabulary starts without its metrics (counts such as "Total Patients"): they are one click away in the legend.
+  if (!hiddenSet) { hiddenSet = true; if (allTerms.length > 60) HIDDEN.add("Metric"); }
+  const terms = allTerms.filter((t) => !HIDDEN.has(t.category));
   const svg = $("#o-map"); svg.innerHTML = "";
   // A relation names its target by the concept's label; match it to a term, allowing the short form ("Obligation").
   const find = (name) => terms.find((t) => t.term === name) || terms.find((t) => t.term.startsWith(name)) || terms.find((t) => t.term.endsWith(" " + name));
@@ -725,6 +732,9 @@ function drawOntology(terms, onPick) {
   }
   dagre.layout(g);
   const G = g.graph(); svg.setAttribute("viewBox", `0 0 ${G.width} ${G.height}`); svg.style.aspectRatio = `${G.width} / ${G.height}`;
+  // A graph much taller than the page cap would shrink its text to nothing: let it keep its size and scroll inside its panel.
+  const panel = svg.closest(".omap") || svg.parentElement, fullW = Math.max(1000, svg.clientWidth || 1000), tall = G.height * (fullW / G.width) > 760 * 1.5;
+  svg.style.maxHeight = tall ? "none" : ""; panel.style.maxHeight = tall ? "85vh" : "";
   const defs = el("defs", {}, svg);
   for (const [id, c] of [["oah", "#94a3b8"], ["oahb", "#2779c2"]]) el("path", { d: "M0,0 L10,5 L0,10 z", fill: c }, el("marker", { id, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, markerUnits: "userSpaceOnUse", orient: "auto" }, defs));
   const smooth = (p) => { let d = `M${p[0].x},${p[0].y}`; for (let i = 1; i < p.length - 1; i++) { const m = { x: (p[i].x + p[i + 1].x) / 2, y: (p[i].y + p[i + 1].y) / 2 }; d += ` Q${p[i].x},${p[i].y} ${m.x},${m.y}`; } const l = p[p.length - 1]; return d + ` L${l.x},${l.y}`; };
@@ -744,16 +754,16 @@ function drawOntology(terms, onPick) {
     const tx = el("text", { x: p.x, y: p.y + 4, "text-anchor": "middle", "font-size": 11, fill: "#475569" }, lb); tx.textContent = e.via;
     for (const x of grp) x.label = lb;
   });
-  const nodes = {};
+  const nodes = {}, base = (t) => (t && t.status === "failed_check" ? "#d9673f" : "#e2e8f0"); // a concept that failed Discover's data check keeps an orange outline
   for (const t of terms) {
     const n = g.node(t.term), x = n.x - NW / 2, y = n.y - NH / 2, c = ONT_COLOR[t.category] || "#64748b";
     const grp = el("g", { class: "on", cursor: "pointer" }, gN);
-    el("rect", { x, y, width: NW, height: NH, rx: 8, fill: "#fff", stroke: "#e2e8f0", class: "ob" }, grp);
+    el("rect", { x, y, width: NW, height: NH, rx: 8, fill: "#fff", stroke: base(t), "stroke-width": t.status === "failed_check" ? 1.6 : 1, class: "ob" }, grp);
     el("rect", { x, y: y + 8, width: 3, height: NH - 16, rx: 1.5, fill: c }, grp);
     const a = el("text", { x: x + 14, y: y + 21, "font-size": 13, "font-weight": 600, fill: "#0f172a" }, grp); a.textContent = t.term.length > 22 ? t.term.slice(0, 21) + "…" : t.term;
     const b = el("text", { x: x + 14, y: y + 38, "font-size": 11, fill: "#64748b" }, grp);
-    b.textContent = t.table ? `${t.table} · ${num(t.rows)}` : t.documents ? `${t.documents} documents` : t.category.toLowerCase();
-    el("title", {}, grp).textContent = t.definition;
+    b.textContent = t.table ? `${t.table} · ${num(t.rows)}` : t.tables?.length ? (t.tables.length === 1 ? `${t.tables[0].name} · ${num(t.tables[0].rows)}` : `${t.tables.length} tables`) : t.documents ? `${t.documents} documents` : t.category.toLowerCase();
+    el("title", {}, grp).textContent = t.definition + (t.status === "failed_check" ? " (failed its check against the data)" : "");
     nodes[t.term] = grp;
     grp.addEventListener("mouseenter", () => focus(t.term)); grp.addEventListener("mouseleave", () => focus(null));
     grp.addEventListener("click", () => onPick(t.term));
@@ -764,10 +774,11 @@ function drawOntology(terms, onPick) {
       e.path.setAttribute("stroke", on ? "#2779c2" : "#94a3b8"); e.path.setAttribute("stroke-width", on ? 2 : 1.3); e.path.setAttribute("marker-end", on ? "url(#oahb)" : "url(#oah)");
       e.path.style.opacity = !term || on ? 1 : 0.12; if (on) gE.appendChild(e.path); }
     for (const e of edges) if (e.label) e.label.style.opacity = !term || edges.some((x) => x.label === e.label && (x.v === term || x.w === term)) ? 1 : 0.1;
-    for (const [k, grp] of Object.entries(nodes)) { grp.style.opacity = !term || near.has(k) ? 1 : 0.3; grp.querySelector(".ob").setAttribute("stroke", k === term ? "#2779c2" : "#e2e8f0"); }
+    for (const [k, grp] of Object.entries(nodes)) { grp.style.opacity = !term || near.has(k) ? 1 : 0.3; grp.querySelector(".ob").setAttribute("stroke", k === term ? "#2779c2" : base(terms.find((x) => x.term === k))); }
   }
-  const used = [...new Set(terms.map((t) => t.category))];
-  $("#o-key").innerHTML = used.map((c) => `<i class="sw" style="background:${ONT_COLOR[c] || "#64748b"}"></i>${esc(c)}`).join("") + ` · ${terms.length} concepts · ${edges.length} relations`;
+  const used = [...new Set(allTerms.map((t) => t.category))];
+  $("#o-key").innerHTML = used.map((c) => `<span class="lg${HIDDEN.has(c) ? " off" : ""}" data-c="${esc(c)}" title="Click to show or hide"><i class="sw" style="background:${ONT_COLOR[c] || "#64748b"}"></i>${esc(c)}</span>`).join("") + ` · ${terms.length} concepts · ${edges.length} relations` + (terms.some((t) => t.status === "failed_check") ? ` · <i class="sw" style="background:#fff;border:2px solid #d9673f"></i>failed its data check` : "");
+  $("#o-key").querySelectorAll(".lg").forEach((b) => b.addEventListener("click", () => { const c = b.dataset.c; if (HIDDEN.has(c)) HIDDEN.delete(c); else HIDDEN.add(c); drawOntology(allTerms, onPick); }));
 }
 
 // ======================================================================= Ask Discover
